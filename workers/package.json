@@ -11,20 +11,20 @@
     "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "4.0.106",
-    "@ai-sdk/mcp": "2.0.101",
-    "@ai-sdk/openai": "4.0.121",
-    "ai": "7.0.177",
-    "hono": "4.13.19",
+    "@ai-sdk/anthropic": "4.0.110",
+    "@ai-sdk/mcp": "2.0.106",
+    "@ai-sdk/openai": "4.0.125",
+    "ai": "7.0.183",
+    "hono": "4.13.22",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261119.1",
-    "@types/node": "26.6.6",
+    "@cloudflare/workers-types": "5.20261125.1",
+    "@types/node": "26.6.11",
     "pg": "^8.23.1",
     "typescript": "6.0.3",
-    "vitest": "^5.1.1",
-    "wrangler": "^4.165.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.168.0"
   },
   "overrides": {
     "esbuild": "^0.28.1",

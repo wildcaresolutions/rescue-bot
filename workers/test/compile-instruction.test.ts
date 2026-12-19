@@ -621,3 +621,87 @@ describe('recompileAndMaybeWrite — custom_instruction_locked', () => {
     expect(updates[0].binds[1]).toBe('tenant-locked-test')
   })
 })
+
+// ── No-truncation regression (2026-12 prod incident) ──────────────────────────
+//
+// The old write path silently sliced the compiled instruction at 10,000 chars.
+// compileInstruction appends the highest-stakes sections LAST (referrals →
+// bot behavior → raw protocols), so the slice amputated exactly those: in
+// prod, wildcare's prompt lost 7 of 11 referrals, the CDFW coverage line,
+// and every "Never say" rule, and house_rules were clipped mid-sentence.
+// These tests pin that the full compiled text reaches the DB, byte for byte.
+
+describe('recompileAndMaybeWrite — no silent truncation', () => {
+  const longOrg: OrgConfig = {
+    species_config: {
+      Coyote: { mode: 'augment', notes: 'A'.repeat(5_500) },
+      Deer: { mode: 'augment', notes: 'B'.repeat(5_500) },
+    },
+    referrals: Array.from({ length: 11 }, (_, i) => ({
+      name: `Referral ${i + 1}`,
+      contact: `555-000-${i}`,
+      area: `County ${i}`,
+      covers: 'general wildlife',
+    })),
+  }
+  const bigBot: BotOverrides = { never_say: 'C'.repeat(200) }
+
+  it('stores the FULL compiled instruction when it exceeds the old 10k cap', async () => {
+    const db = new FakeDb()
+    const result = await recompileAndMaybeWrite(db as unknown as D1Database, dbTenant(0), longOrg, bigBot)
+    const updates = db.writes.filter(w => /UPDATE tenants/.test(w.sql))
+    expect(updates).toHaveLength(1)
+    const stored = updates[0].binds[0] as string
+    expect(stored.length).toBe(result.compiled.trim().length)
+    expect(stored.length).toBeGreaterThan(10_000)
+    // The sections that sort LAST are exactly the ones the old slice ate.
+    expect(stored).toContain('## Referrals & Emergency Contacts')
+    expect(stored).toContain('- Referral 11')
+    expect(stored).toContain('## Bot Behavior')
+    expect(stored).toContain('Never say: CCCC')
+  })
+
+  it('compileInstruction keeps every referral entry past the old cap position', () => {
+    const compiled = compileInstruction(baseTenant(), longOrg, bigBot)
+    expect(compiled.length).toBeGreaterThan(10_000)
+    expect(compiled).toContain('- Referral 10')
+    expect(compiled).toContain('- Referral 11')
+    expect(compiled.endsWith('C'.repeat(200))).toBe(true)
+  })
+})
+
+// ── FAQ section ──────────────────────────────────────────────────────────────
+
+describe('compileInstruction — FAQ section', () => {
+  it('emits organizational Q&A entries as a Frequently Asked Questions section', () => {
+    const org: OrgConfig = {
+      faq: [
+        { question: 'How much does it cost to visit the courtyard?', answer: 'Admission is free; donations are welcome.' },
+        { question: 'How do I volunteer?', answer: 'Apply at rescue.org/volunteer or call the front desk.' },
+      ],
+    }
+    const compiled = compileInstruction(baseTenant(), org, {})
+    expect(compiled).toContain('## Frequently Asked Questions')
+    expect(compiled).toContain('How much does it cost to visit the courtyard?')
+    expect(compiled).toContain('Admission is free; donations are welcome.')
+    expect(compiled).toContain('How do I volunteer?')
+  })
+
+  it('skips FAQ entries missing question or answer text', () => {
+    const org: OrgConfig = {
+      faq: [
+        { question: 'Q?', answer: 'A.' },
+        { question: '', answer: 'answer only' },
+        { question: 'question only', answer: '' },
+      ],
+    }
+    const compiled = compileInstruction(baseTenant(), org, {})
+    expect(compiled).toContain('Q?')
+    expect(compiled).not.toContain('answer only')
+    expect(compiled).not.toContain('question only')
+  })
+
+  it('emits no FAQ section when the list is empty', () => {
+    expect(compileInstruction(baseTenant(), { faq: [] }, {})).toBe('')
+  })
+})

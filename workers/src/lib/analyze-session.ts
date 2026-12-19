@@ -7,6 +7,38 @@
  */
 import { parseOrgConfig } from './tenant-loader'
 import { matchTriage, type TenantTriageRule } from './match-triage'
+import type { SpeciesConfig } from './compile-instruction'
+
+/** Species where hands-on capture advice is a danger to the caller, not
+ *  help. When a generic triage rule's hint suggests containment for one of
+ *  these, the operator-facing hint must say "field response", not "guide
+ *  the caller through containment". (Prod case: "Can I bring a sick coyote
+ *  to you" matched the bleeding/immobile rule and the dashboard told the
+ *  front desk to guide the caller through capture.) */
+const RABIES_VECTORS = new Set(['coyote', 'bat', 'skunk', 'raccoon', 'fox'])
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** If the caller's text names a species this tenant has marked 'skip', the
+ *  only correct operator hint is the redirect — never containment. */
+function skipSpeciesHint(
+  userContent: string,
+  speciesConfig: Record<string, SpeciesConfig>,
+  redirectInfo?: string,
+): string | null {
+  for (const [key, cfg] of Object.entries(speciesConfig)) {
+    if (!cfg || cfg.mode !== 'skip') continue
+    const phrase = key.trim().toLowerCase().replace(/[\s/_&-]+/g, ' ').trim()
+    if (!phrase) continue
+    if (new RegExp(`\\b${escapeRegExp(phrase)}\\b`).test(userContent)) {
+      const redirect = cfg.redirect?.trim() || redirectInfo?.trim() || 'contact your local wildlife agency or animal control'
+      return `We do NOT handle ${key}. Redirect: ${redirect}`
+    }
+  }
+  return null
+}
 
 export async function quickAnalyzeSession(db: D1Database, tenantId: string, sessionId: string, deviceType = 'unknown') {
   const { results: msgs } = await db.prepare(
@@ -49,7 +81,6 @@ export async function quickAnalyzeSession(db: D1Database, tenantId: string, sess
 
   const triage = matchTriage(userContent, tenantRules)
   const urgency = triage.urgency
-  const triageHint: string | null = triage.hint
 
   // Detect animal type
   let animal: string | null = null
@@ -58,11 +89,29 @@ export async function quickAnalyzeSession(db: D1Database, tenantId: string, sess
     [/squirrel/i, 'squirrel'], [/opossum|possum/i, 'opossum'], [/deer|fawn/i, 'deer'],
     [/hummingbird/i, 'hummingbird'], [/snake|rattlesnake/i, 'snake'], [/coyote/i, 'coyote'],
     [/pelican/i, 'pelican'], [/goose|duck/i, 'waterfowl'], [/gull|seagull/i, 'gull'],
+    [/skunk/i, 'skunk'], [/fox\b/i, 'fox'], [/turkey/i, 'turkey'], [/cormorant/i, 'cormorant'],
     [/bird|robin|sparrow|finch|jay|crow|dove|pigeon/i, 'songbird'],
     [/heron|egret/i, 'heron/egret'],
   ]
   for (const [pattern, name] of animalPatterns) {
     if (pattern.test(userContent)) { animal = name; break }
+  }
+
+  // Species-aware triage-hint corrections. The generic rules above are
+  // species-blind; the detected animal + the tenant's species_config refine
+  // the hint the front desk sees.
+  let triageHint: string | null = triage.hint
+  if (triageHint) {
+    const speciesConfig = (orgCfg.species_config || {}) as Record<string, SpeciesConfig>
+    const skipHint = skipSpeciesHint(userContent, speciesConfig, orgCfg.redirect_info)
+    if (skipHint) {
+      triageHint = skipHint
+    } else if (
+      animal && RABIES_VECTORS.has(animal) &&
+      /containment|capture|catchable|catch|contain|handle/i.test(triageHint)
+    ) {
+      triageHint = 'Rabies-vector species — never advise capture or handling. Refer to animal control / field-response agency for capture and assessment.'
+    }
   }
 
   // Simple outcome detection
@@ -90,6 +139,22 @@ export async function quickAnalyzeSession(db: D1Database, tenantId: string, sess
   // bad bot answers even when the caller didn't share contact info.
   const needsAction = (hasContactInfo || (hasFeedback && hasFeedback.rating === 0)) ? 1 : 0
 
+  // Abandoned-urgent: the session looked urgent (or critical) but ended
+  // mid-triage — the bot's final message asked a question the citizen
+  // never answered, and no contact info was left for follow-up. This is
+  // the one-message-drop-off pattern: the animal's outcome is unknown.
+  // Note outcome alone is a weak signal here ("bring to us" in the bot's
+  // question-bearing reply labels it bringing_in even when the caller
+  // vanished), so the unanswered-question check drives the flag. Tracked
+  // separately from needs_action (which stays gated on contact info per
+  // WildCare ops policy) so the daily report can quantify drop-off and
+  // drive prompt improvements (see the urgent-case "one complete message"
+  // rule in agents/rescue-bot-instruction.md).
+  const abandonedUrgent = (urgency === 'urgent' || urgency === 'critical')
+    && !hasContactInfo
+    && msgs[msgs.length - 1]?.role === 'assistant'
+    && lastContent.includes('?') ? 1 : 0
+
   // Generate a brief situation summary
   const firstUserMsg = msgs.find(m => m.role === 'user')?.content as string || ''
   const situation = firstUserMsg.slice(0, 200)
@@ -103,7 +168,7 @@ export async function quickAnalyzeSession(db: D1Database, tenantId: string, sess
   ).bind(sessionId, tenantId).run()
 
   await db.prepare(`
-    INSERT INTO session_analysis (session_id, tenant_id, urgency, outcome, animal, situation, in_service_area, needs_action, contact_info, device_type, triage_hint, analyzed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-  `).bind(sessionId, tenantId, urgency, outcome, animal, situation, inServiceArea, needsAction, contactInfo, deviceType, triageHint).run()
+    INSERT INTO session_analysis (session_id, tenant_id, urgency, outcome, animal, situation, in_service_area, needs_action, contact_info, device_type, triage_hint, abandoned_urgent, analyzed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+  `).bind(sessionId, tenantId, urgency, outcome, animal, situation, inServiceArea, needsAction, contactInfo, deviceType, triageHint, abandonedUrgent).run()
 }

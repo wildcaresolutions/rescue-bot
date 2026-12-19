@@ -2,6 +2,7 @@
  * Compile structured org config + bot overrides into a custom_instruction
  * text that gets sent to the LLM as part of the system prompt.
  */
+import { logWarn } from './logger'
 
 export interface SpeciesConfig {
   mode: 'builtin' | 'augment' | 'override' | 'skip'
@@ -42,6 +43,7 @@ export interface OrgConfig {
   redirect_info?: string       // default referral text for skipped species with no specific destination
   emergency_contacts?: string  // legacy free-text; superseded by referrals[] (kept for back-compat)
   triage_config?: TriageRule[]
+  faq?: FaqEntry[]             // org Q&A for non-rescue questions (visiting, fees, volunteering, jobs)
   // Legacy fields (backward compat)
   species_handled?: string[]
   species_not_handled?: string[]
@@ -56,6 +58,44 @@ export interface BotOverrides {
   never_say?: string
   greeting?: string
   closing?: string
+}
+
+/** Operator-authored Q&A for non-rescue organizational questions (visiting,
+ *  admission fees, volunteering, jobs, donations). Compiled into its own
+ *  prompt section so the bot can answer these directly instead of deflecting
+ *  every organizational question to "check the website". */
+export interface FaqEntry {
+  question: string
+  answer: string
+}
+
+/**
+ * Soft advisory limit for the compiled prompt. NOT a truncation limit.
+ *
+ * History: every write path used to `slice(0, 10_000)` the compiled
+ * instruction and house rules with no warning. Because compileInstruction
+ * appends the highest-stakes sections LAST (referrals, bot behavior rules,
+ * raw protocols), the cap silently dropped exactly the content an operator
+ * would never suspect: in prod (2026-12) the wildcare tenant's prompt lost
+ * 7 of 11 referrals, the CDFW coverage line, and every "Never say" bot
+ * behavior rule, and the operator's house rules were clipped mid-sentence
+ * on save (the tail was unrecoverable). Passing this limit now logs a
+ * warn-level event (visible in Workers Observability) and surfaces in the
+ * admin Live Prompt drawer — nothing is ever cut.
+ */
+export const COMPILED_PROMPT_SOFT_LIMIT = 10_000
+
+/** Log (warn) when a prompt-sized field crosses the soft limit. Never
+ * truncates — the old silent slices destroyed live operator data. */
+export function warnPromptOverflow(field: 'custom_instruction' | 'house_rules', length: number, tenantId?: string | null): void {
+  if (length <= COMPILED_PROMPT_SOFT_LIMIT) return
+  logWarn('prompt/overflow', {
+    field,
+    length,
+    soft_limit: COMPILED_PROMPT_SOFT_LIMIT,
+    tenant_id: tenantId ?? null,
+    note: 'Prompt exceeds the soft advisory limit. No content is truncated, but check the Live Prompt drawer for sections that may be bloating it.',
+  })
 }
 
 /**
@@ -151,6 +191,14 @@ export function compileInstruction(
   if (orgConfig.triage_rules) sections.push(`## Triage Rules\n${orgConfig.triage_rules}`)
   if (orgConfig.intake_procedures) sections.push(`## Intake Procedures\n${orgConfig.intake_procedures}`)
 
+  // FAQ — direct answers to organizational questions so the bot doesn't
+  // deflect visiting/volunteering/jobs/pricing queries with "check the website".
+  const faqs = (orgConfig.faq || []).filter(f => f && f.question?.trim() && f.answer?.trim())
+  if (faqs.length) {
+    const qa = faqs.map(f => `- **${f.question.trim()}**\n  ${f.answer.trim()}`).join('\n')
+    sections.push(`## Frequently Asked Questions\nAnswer organizational questions (visiting, admission, volunteering, jobs, donations) directly from this list when asked. Quote facts from here exactly — never invent prices, hours, or policies. If a question isn't on this list, say you don't have that information on file and point the caller to the org's website or front desk.\n${qa}`)
+  }
+
   // Referrals & emergency contacts — one structured list of who we point
   // callers to. Replaces the old standalone "Emergency Contacts" free-text
   // section; falls back to that legacy field only when no structured
@@ -218,10 +266,14 @@ export async function recompileAndMaybeWrite(
   // "Organization-Specific Protocols" wrapper — which is exactly the kind of
   // duplicate/contradictory text this consolidation removes.
   const compiled = compileInstruction(tenant, orgConfig, botOverrides, rawProtocols).trim()
+  warnPromptOverflow('custom_instruction', compiled.length, tenant.id)
   const locked = tenant.custom_instruction_locked === 1
   if (!locked) {
+    // No slice() — the old silent .slice(0, 10_000) here amputated the tail
+    // sections (referrals, bot behavior, raw protocols) in prod without any
+    // signal to anyone. See warnPromptOverflow for the incident notes.
     await db.prepare("UPDATE tenants SET custom_instruction = ?, updated_at = datetime('now') WHERE id = ?")
-      .bind(compiled.slice(0, 10_000), tenant.id).run()
+      .bind(compiled, tenant.id).run()
   }
   return { compiled, wrote: !locked }
 }

@@ -559,8 +559,12 @@ async function loadPromptPreview(el) {
     const data = await res.json()
     const orgView = (data.org_view || data.custom_instruction || '').trim()
     const fullView = (data.full_view || '').trim()
+    const sizeLine = typeof data.full_view_chars === 'number'
+      ? `<p class="pb-section-sub" style="margin-top:2px">Prompt size: <strong>${data.full_view_chars.toLocaleString()} characters</strong>${data.soft_limit ? ` (advisory limit ${Number(data.soft_limit).toLocaleString()})` : ''}${data.over_soft_limit ? ' — <span style="color:#f57c00;font-weight:bold">over the advisory limit: your config is long, and sections near the end can get less attention from the model. Consider trimming older protocols.</span>' : ''}</p>`
+      : ''
     el.innerHTML = `
       <p class="pb-section-sub">Everything your bot knows about <strong>you</strong> — your contact facts, rules, and protocols, assembled exactly as the bot receives them. Auto-generated from your Setup tab and read-only; to change it, edit Setup.</p>
+      ${sizeLine}
       <textarea class="pb-diag-prompt" rows="18" readonly>${escapeHtml(orgView || '(nothing configured yet)')}</textarea>
       ${fullView ? `<details class="pb-advanced" style="margin-top:12px"><summary>Show the complete prompt the AI receives (includes built-in rescue training)</summary><textarea class="pb-diag-prompt" rows="22" readonly style="margin-top:10px">${escapeHtml(fullView)}</textarea></details>` : ''}`
   } catch { el.innerHTML = '<div class="error">Could not load.</div>' }

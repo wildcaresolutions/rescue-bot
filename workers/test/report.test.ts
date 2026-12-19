@@ -101,6 +101,8 @@ const SAMPLE_STATS: ReportStats = {
   total_sessions: 5,
   by_urgency: { critical: 1, urgent: 2, moderate: 1, none: 1 },
   by_outcome: { bringing_in: 2, resolved: 1, redirected: 1, abandoned: 0, unknown: 1 },
+  abandoned_urgent: 1,
+  negative_feedback: 0,
 }
 
 const SAMPLE_SESSIONS = [

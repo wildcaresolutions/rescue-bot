@@ -105,7 +105,10 @@ export function overlayTenant(tenant: Tenant): Tenant {
   if (touchesPrompt && !rawEdit && !locked) {
     const oc = parseOrgConfig<OrgConfig>(out.org_config as string | null)
     const bo = parseOrgConfig<BotOverrides>(out.bot_overrides as string | null)
-    out.custom_instruction = compileInstruction(out as unknown as Tenant, oc, bo).trim().slice(0, 10_000)
+    // No slice — draft overlay must match what publish would store, byte for
+    // byte, and publish no longer truncates. (Silent 10k slice history: see
+    // warnPromptOverflow in compile-instruction.ts.)
+    out.custom_instruction = compileInstruction(out as unknown as Tenant, oc, bo).trim()
   }
   return out as unknown as Tenant
 }

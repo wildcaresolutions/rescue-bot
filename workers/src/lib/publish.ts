@@ -11,7 +11,7 @@
  * because the draft rode on the same cached row.
  */
 import type { Env, Tenant } from './types'
-import { compileInstruction, type OrgConfig, type BotOverrides } from './compile-instruction'
+import { compileInstruction, warnPromptOverflow, type OrgConfig, type BotOverrides } from './compile-instruction'
 import { parseOrgConfig, loadTenantById } from './tenant-loader'
 import { invalidateTenantCache } from './cache'
 import { loadDraft, overlayTenant, draftPatchToColumns, clearDraft } from './draft'
@@ -47,7 +47,8 @@ export async function publishDraft(env: Env, tenant: Tenant): Promise<PublishRes
   if (!rawEdit && !locked) {
     const oc = parseOrgConfig<OrgConfig>(merged.org_config)
     const bo = parseOrgConfig<BotOverrides>(merged.bot_overrides)
-    const compiled = compileInstruction(merged, oc, bo).trim().slice(0, 10_000)
+    const compiled = compileInstruction(merged, oc, bo).trim()
+    warnPromptOverflow('custom_instruction', compiled.length, merged.id)
     cols.push('custom_instruction = ?')
     vals.push(compiled)
   }

@@ -4,6 +4,7 @@ import { hashPassword, generateToken, verifyToken, isDevAuthBypass, resolveSessi
 import { invalidateTenantCache, invalidateDomainsCache } from '../lib/cache'
 import { clamp } from '../lib/utils'
 import type { OrgConfig, BotOverrides } from '../lib/compile-instruction'
+import { warnPromptOverflow } from '../lib/compile-instruction'
 import { verifyTurnstile } from '../lib/turnstile'
 import { sanitizeCustomCss } from '../lib/css-sanitize'
 import { loadTenantBySlug } from '../lib/tenant-loader'
@@ -398,7 +399,12 @@ platform.post('/platform/setup/:slug', async (c) => {
   try { body = await c.req.json() } catch { return c.json({ error: 'Invalid JSON' }, 400) }
 
   const patch: DraftConfig = {}
-  if (typeof body.custom_instruction === 'string') patch.custom_instruction = body.custom_instruction.slice(0, 10_000)
+  // No 10k slice on raw prompt edits: a hand-edited prompt past the old cap
+  // was silently amputated on save (data loss). Warn instead — never cut.
+  if (typeof body.custom_instruction === 'string') {
+    patch.custom_instruction = body.custom_instruction
+    warnPromptOverflow('custom_instruction', body.custom_instruction.length, tenant.id)
+  }
   if (typeof body.phone === 'string') patch.phone = clamp(body.phone, 32)
   if (typeof body.email === 'string') patch.email = clamp(body.email, 256)
   if (typeof body.url === 'string') patch.url = clamp(body.url, 512)

@@ -70,6 +70,14 @@ export const DEFAULT_TRIAGE_RULES: TriageRule[] = [
     builtin: true,
   },
   {
+    id: 'roadside-traffic',
+    label: 'Animal on or near a busy road / freeway',
+    patterns: ['freeway', 'highway', 'on (the )?road', 'in (the )?road', 'middle of (the )?road', 'busy road', 'traffic', 'shoulder of (the )?(road|highway)'],
+    urgency: 'urgent',
+    hint: 'Public-road hazard — never advise the caller to stop or approach in traffic. Refer to animal control / field-response agency for roadside response. If the animal is deceased, mention pouch-young (opossum) / nest checks for trained staff to follow up.',
+    builtin: true,
+  },
+  {
     id: 'general-question',
     label: 'General wildlife question',
     patterns: ['what.*do', 'how.*help', 'should.*i', 'is.*it.*normal', 'what.*kind'],

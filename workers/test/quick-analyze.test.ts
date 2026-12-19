@@ -87,7 +87,7 @@ async function analyze(
 // INSERT bind positions:
 // [0]=sessionId [1]=tenantId [2]=urgency [3]=outcome [4]=animal
 // [5]=situation [6]=inServiceArea [7]=needsAction [8]=contactInfo
-// [9]=deviceType [10]=triageHint
+// [9]=deviceType [10]=triageHint [11]=abandonedUrgent
 
 // ── Early-return — not enough messages ────────────────────────────────────────
 
@@ -300,5 +300,95 @@ describe('quickAnalyzeSession — situation field', () => {
     ]
     const db = await analyze(msgs)
     expect((db.insertBinds![5] as string).length).toBe(200)
+  })
+})
+
+// ── Species-aware triage hints (2026-12 prod review) ─────────────────────────
+
+describe('quickAnalyzeSession — species-aware triage hints', () => {
+  it('replaces a containment hint with a rabies-vector warning for coyotes', async () => {
+    const msgs = [
+      { role: 'user', content: 'Can I bring a sick coyote to you? It is bleeding and not moving.' },
+      { role: 'assistant', content: 'Please keep your distance and call Marin Humane.' },
+    ]
+    const db = await analyze(msgs)
+    expect(db.insertBinds).not.toBeNull()
+    expect(db.insertBinds![4]).toBe('coyote')
+    expect(db.insertBinds![2]).toBe('urgent')
+    expect(String(db.insertBinds![10])).toMatch(/rabies-vector/i)
+    expect(String(db.insertBinds![10])).not.toMatch(/containment if animal is catchable/i)
+  })
+
+  it('keeps the containment hint for a bleeding songbird (non-rabies-vector)', async () => {
+    const msgs = [
+      { role: 'user', content: 'I found a pigeon that is bleeding and cannot fly.' },
+      { role: 'assistant', content: 'Please contain it in a box and keep it quiet.' },
+    ]
+    const db = await analyze(msgs)
+    expect(String(db.insertBinds![10])).toMatch(/containment/i)
+    expect(String(db.insertBinds![10])).not.toMatch(/rabies-vector/i)
+  })
+
+  it('replaces the hint with the redirect when the caller names a skipped species', async () => {
+    const orgConfig = JSON.stringify({
+      species_config: { 'red fox': { mode: 'skip', redirect: 'California Dept of Fish & Wildlife (CDFW) — 1-888-DFG-CALS' } },
+    })
+    const msgs = [
+      { role: 'user', content: 'I found an injured red fox in San Rafael. Can you take it?' },
+      { role: 'assistant', content: 'WildCare treats gray foxes only; for red foxes contact CDFW.' },
+    ]
+    const db = await analyze(msgs, orgConfig)
+    expect(String(db.insertBinds![10])).toMatch(/We do NOT handle red fox/)
+    expect(String(db.insertBinds![10])).toMatch(/1-888-DFG-CALS/)
+  })
+
+  it('flags roadside/traffic situations as urgent (roadside-traffic rule)', async () => {
+    const msgs = [
+      { role: 'user', content: 'Dead opossum on the freeway near the Novato Blvd entrance onto 101 south. May be carrying babies, too much traffic to check.' },
+      { role: 'assistant', content: 'Please stay off the freeway and call Marin Humane.' },
+    ]
+    const db = await analyze(msgs)
+    expect(db.insertBinds![2]).toBe('urgent')
+    expect(String(db.insertBinds![10])).toMatch(/Public-road hazard/i)
+  })
+})
+
+// ── Abandoned-urgent (one-message drop-off) ───────────────────────────────────
+
+describe('quickAnalyzeSession — abandoned_urgent flag', () => {
+  it('flags an urgent session whose last bot message was an unanswered question', async () => {
+    const msgs = [
+      { role: 'user', content: 'A bird flew into the window and is bleeding.' },
+      { role: 'assistant', content: 'Place a box over the bird now. Which city or county are you in?' },
+    ]
+    const db = await analyze(msgs)
+    expect(db.insertBinds![11]).toBe(1)
+  })
+
+  it('does not flag when the caller left contact info (follow-up possible)', async () => {
+    const msgs = [
+      { role: 'user', content: 'A bird flew into the window and is bleeding. My phone is 415-555-1234.' },
+      { role: 'assistant', content: 'Place a box over the bird now. Which city or county are you in?' },
+    ]
+    const db = await analyze(msgs)
+    expect(db.insertBinds![11]).toBe(0)
+  })
+
+  it('does not flag when the final bot message asked no question', async () => {
+    const msgs = [
+      { role: 'user', content: 'A bird flew into the window and is bleeding.' },
+      { role: 'assistant', content: 'Place a box over the bird now and keep it dark and quiet until you can bring it in.' },
+    ]
+    const db = await analyze(msgs)
+    expect(db.insertBinds![11]).toBe(0)
+  })
+
+  it('does not flag non-urgent unanswered-question sessions', async () => {
+    const msgs = [
+      { role: 'user', content: 'What are your hours?' },
+      { role: 'assistant', content: 'Which city are you in so I can point you to the right place?' },
+    ]
+    const db = await analyze(msgs)
+    expect(db.insertBinds![11]).toBe(0)
   })
 })

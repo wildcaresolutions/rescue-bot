@@ -11,7 +11,7 @@
  *   - sections: parsed [{name, anchor, offset, length}] for drawer nav.
  */
 import type { Tenant } from './types'
-import { compileInstruction } from './compile-instruction'
+import { compileInstruction, COMPILED_PROMPT_SOFT_LIMIT } from './compile-instruction'
 import { parseOrgConfig } from './tenant-loader'
 import { COMBINED_INSTRUCTION } from '../instructions'
 import { buildTenantIdentityBlock, buildHouseRulesBlock } from './chat-prompt'
@@ -63,6 +63,14 @@ export interface PromptStateResult {
    *  rescue training. Both omit per-conversation RAG + turn pacing. */
   org_view: string
   full_view: string
+  /** Prompt-size diagnostics. The soft limit is advisory (nothing is ever
+   *  truncated — see compile-instruction.ts for the incident that removed
+   *  the old silent 10k slice), but a bloated prompt burns tokens on every
+   *  message and can bury late sections. The drawer surfaces these so an
+   *  operator can see when their config has grown past it. */
+  soft_limit: number
+  full_view_chars: number
+  over_soft_limit: boolean
 }
 
 export function buildPromptState(tenant: Tenant): PromptStateResult {
@@ -103,5 +111,8 @@ export function buildPromptState(tenant: Tenant): PromptStateResult {
     drift: tenant.custom_instruction_locked === 1
       && (tenant.custom_instruction || '').trim() !== compiledPreview,
     sections,
+    soft_limit: COMPILED_PROMPT_SOFT_LIMIT,
+    full_view_chars: fullView.length,
+    over_soft_limit: fullView.length > COMPILED_PROMPT_SOFT_LIMIT,
   }
 }

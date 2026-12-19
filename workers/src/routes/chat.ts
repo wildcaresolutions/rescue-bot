@@ -949,12 +949,38 @@ chat.post('/api/feedback', async (c) => {
   const testerName = clamp(body.testerName as string, MAX_TEXT_FIELD_LEN)
   const isTester = testerName ? 1 : 0
 
+  // Negative-feedback transcript snapshot (prod incident: every thumbs-down
+  // in the last 6 months became unreviewable once the 90-day message
+  // retention purged its session — only a 100-char preview survived, so the
+  // operator could never see what the bot actually said). Snapshot the
+  // session's chat messages INTO the feedback row at rating time, so the
+  // evidence lives as long as the feedback row does. Best-effort: a snapshot
+  // failure must never block the rating itself.
+  let transcriptSnapshot: string | null = null
+  if (rating === 0) {
+    try {
+      const { results } = await c.env.DB.prepare(
+        `SELECT role, content FROM messages
+         WHERE session_id = ? AND tenant_id = ? AND message_type = 'chat' AND role IN ('user','assistant')
+         ORDER BY timestamp ASC LIMIT 50`,
+      ).bind(sessionId, tenantId).all() as { results: Array<{ role: string; content: string | null }> }
+      if (results.length) {
+        transcriptSnapshot = clamp(
+          results.map(m => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n'),
+          16_000,
+        )
+      }
+    } catch (e) {
+      logWarn('feedback/transcript-snapshot-failed', { sessionId, tenantId, error: e })
+    }
+  }
+
   try {
     await c.env.DB.prepare(
       `INSERT INTO feedback
          (session_id, message_id, rating, feedback_text, tags, timestamp,
-          tester_name, message_preview, is_tester, client_ip, tenant_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          tester_name, message_preview, is_tester, client_ip, tenant_id, transcript_snapshot)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       sessionId,
       clamp(body.messageId as string, 128),
@@ -967,6 +993,7 @@ chat.post('/api/feedback', async (c) => {
       isTester,
       c.req.header('CF-Connecting-IP') ?? null,
       tenantId,
+      transcriptSnapshot,
     ).run()
     return c.json({ success: true })
   } catch (e) {

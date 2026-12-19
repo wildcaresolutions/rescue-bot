@@ -116,6 +116,13 @@ export type ReportStats = {
   total_sessions: number
   by_urgency: { critical: number; urgent: number; moderate: number; none: number }
   by_outcome: { bringing_in: number; resolved: number; redirected: number; abandoned: number; unknown: number }
+  /** Urgent/critical sessions that ended mid-triage: bot's last message was
+   *  an unanswered question, no contact info left (one-message drop-off). */
+  abandoned_urgent: number
+  /** Thumbs-down feedback received in the period (transcript snapshotted
+   *  on the feedback row since migration 0038, so review survives the
+   *  90-day message retention purge). */
+  negative_feedback: number
 }
 
 export async function generateReport(env: Env, tenantId: string, dryRun = false, toOverride?: string) {
@@ -188,6 +195,57 @@ export async function generateReport(env: Env, tenantId: string, dryRun = false,
     sessionData.filter(s => normalizeUrgency(s.analysis?.urgency) === value).length
   const countOutcome = (value: OutcomeBucket) =>
     sessionData.filter(s => normalizeOutcome(s.analysis?.outcome) === value).length
+
+  // Abandoned-urgent + negative-feedback counts, from the same period's
+  // sessions. abandoned_urgent is computed by quickAnalyzeSession (regex,
+  // live) — not by the LLM analyzer above — so it's read from
+  // session_analysis for the period's session ids. Negative feedback is a
+  // straight scan of the period's rating=0 rows.
+  let abandonedUrgent = 0
+  let negativeFeedback = 0
+  if (sessions.length) {
+    try {
+      const placeholders = sessions.map(() => '?').join(',')
+      const abandonedRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM session_analysis
+         WHERE tenant_id = ? AND abandoned_urgent = 1 AND session_id IN (${placeholders})`,
+      ).bind(tenantId, ...sessions.map(s => s.session_id)).first<{ n: number }>()
+      abandonedUrgent = Number(abandonedRow?.n ?? 0)
+    } catch (e) {
+      logWarn('report/abandoned-urgent-count-failed', { error: e })
+    }
+  }
+  try {
+    const negRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM feedback
+       WHERE tenant_id = ? AND rating = 0 AND datetime(created_at) >= datetime(?)`,
+    ).bind(tenantId, periodStart.toISOString()).first<{ n: number }>()
+    negativeFeedback = Number(negRow?.n ?? 0)
+  } catch (e) {
+    logWarn('report/negative-feedback-count-failed', { error: e })
+  }
+  let negativeFeedbackRows: Array<{ session_id: string; created_at: string; preview: string; comment: string }> = []
+  if (negativeFeedback > 0) {
+    try {
+      const { results: negRows } = await env.DB.prepare(
+        `SELECT session_id, created_at, message_preview, feedback_text
+         FROM feedback
+         WHERE tenant_id = ? AND rating = 0 AND datetime(created_at) >= datetime(?)
+         ORDER BY created_at ASC LIMIT 10`,
+      ).bind(tenantId, periodStart.toISOString()).all() as {
+        results: Array<{ session_id: string; created_at: string; message_preview: string | null; feedback_text: string | null }>
+      }
+      negativeFeedbackRows = negRows.map(r => ({
+        session_id: r.session_id,
+        created_at: r.created_at,
+        preview: redactPIITextOnly(r.message_preview || '').slice(0, 160),
+        comment: redactPIITextOnly(r.feedback_text || '').slice(0, 160),
+      }))
+    } catch (e) {
+      logWarn('report/negative-feedback-rows-failed', { error: e })
+    }
+  }
+
   const stats: ReportStats = {
     period_start: periodStart.toISOString(),
     period_end: periodEnd.toISOString(),
@@ -205,6 +263,8 @@ export async function generateReport(env: Env, tenantId: string, dryRun = false,
       abandoned: countOutcome('abandoned'),
       unknown: countOutcome('unknown'),
     },
+    abandoned_urgent: abandonedUrgent,
+    negative_feedback: negativeFeedback,
   }
 
   let reportId: number | null = null
@@ -230,7 +290,7 @@ export async function generateReport(env: Env, tenantId: string, dryRun = false,
     const fromEmail = env.REPORT_FROM_EMAIL || 'noreply@wildcaresolutions.org'
     const platformName = getPlatformName(env)
     const subject = `${platformName} Daily Report — ${new Date().toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' })}`
-    const html = buildReportHtml(stats, sessionData, platformName)
+    const html = buildReportHtml(stats, sessionData, platformName, negativeFeedbackRows)
 
     const result = await sendEmail(env, {
       from: { name: platformName, email: fromEmail },
@@ -256,6 +316,7 @@ export function buildReportHtml(
   stats: ReportStats,
   sessions: Array<{ sessionId: string; messages: Array<{ role: string; content: string }>; analysis: Record<string, unknown> }>,
   platformName = 'rescue-bot',
+  negativeFeedbackRows: Array<{ session_id: string; created_at: string; preview: string; comment: string }> = [],
 ) {
   const urgency = stats.by_urgency as Record<string, number>
   const outcome = stats.by_outcome as Record<string, number>
@@ -308,7 +369,24 @@ export function buildReportHtml(
   <tr><td style="padding:4px 12px 4px 0">Redirected elsewhere</td><td>${outcome.redirected}</td></tr>
   <tr><td style="padding:4px 12px 4px 0">Abandoned</td><td>${outcome.abandoned}</td></tr>
   <tr><td style="padding:4px 12px 4px 0">Unknown</td><td>${outcome.unknown}</td></tr>
+  <tr><td style="padding:4px 12px 4px 0;color:#f57c00;font-weight:bold">Urgent but ended mid-triage</td><td>${stats.abandoned_urgent ?? 0}</td></tr>
+  <tr><td style="padding:4px 12px 4px 0;color:#d32f2f;font-weight:bold">Negative feedback</td><td>${stats.negative_feedback ?? 0}</td></tr>
 </table>
+${negativeFeedbackRows.length ? `
+<h2>Needs review — negative feedback</h2>
+<p style="color:#666;font-size:0.9em">The full transcript of each rated conversation is saved with the feedback record in the admin dashboard (Sessions → feedback), so it can be reviewed even after message retention purges the session.</p>
+<table style="border-collapse:collapse;width:100%;margin-bottom:24px">
+  <thead><tr style="background:#f5f5f5">
+    <th style="padding:6px 8px;text-align:left">When</th>
+    <th style="padding:6px 8px;text-align:left">Bot message (preview)</th>
+    <th style="padding:6px 8px;text-align:left">Caller comment</th>
+  </tr></thead>
+  <tbody>${negativeFeedbackRows.map(f => `<tr>
+    <td style="padding:6px 8px;border-bottom:1px solid #eee;white-space:nowrap">${escHtml(f.created_at)}</td>
+    <td style="padding:6px 8px;border-bottom:1px solid #eee">${escHtml(f.preview || '—')}</td>
+    <td style="padding:6px 8px;border-bottom:1px solid #eee">${escHtml(f.comment || '(none)')}</td>
+  </tr>`).join('\n')}</tbody>
+</table>` : ''}
 
 <h2>Sessions</h2>
 <table style="border-collapse:collapse;width:100%">

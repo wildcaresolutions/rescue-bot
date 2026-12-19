@@ -16,6 +16,7 @@ import type { ToolContext } from './types'
 import { formatTestResultExplanation } from '../judge-parse'
 import { runEvalScenario } from '../eval-runner'
 import { stageConfigChange, overlayTenant } from '../draft'
+import { warnPromptOverflow } from '../compile-instruction'
 import { updateEvalScenario, reviewEvalScenario, deleteEvalScenario, normalizeTurns } from '../evals-crud'
 import { logError } from '../logger'
 
@@ -48,7 +49,11 @@ export function protocolsTools(ctx: ToolContext) {
           message: `This would shrink House Rules from ${current.length} to ${next.length} chars — likely an accidental overwrite. Call get_config to read the current rules first. If you genuinely intend to replace them, re-call with confirm_replace=true.`,
         }
       }
-      await stageConfigChange(db, target, { house_rules: next.slice(0, 10_000) })
+      // No slice — the old silent .slice(0, 10_000) here clipped the wildcare
+      // operator's house rules mid-sentence on save and the tail was
+      // unrecoverable. Warn on oversized saves instead of cutting.
+      warnPromptOverflow('house_rules', next.length, target.id)
+      await stageConfigChange(db, target, { house_rules: next })
       return { success: true, message: 'House Rules saved (staged). The operator can hit Publish to take it live.' }
     },
   })

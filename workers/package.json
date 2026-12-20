@@ -15,7 +15,7 @@
     "@ai-sdk/mcp": "2.0.117",
     "@ai-sdk/openai": "4.0.138",
     "ai": "7.1.10",
-    "hono": "4.13.22",
+    "hono": "5.0.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

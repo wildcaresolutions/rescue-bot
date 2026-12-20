@@ -10,9 +10,9 @@
   },
   "dependencies": {
     "dompurify": "^3.5.1",
-    "marked": "^18.4.1"
+    "marked": "^18.4.2"
   },
   "devDependencies": {
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   }
 }

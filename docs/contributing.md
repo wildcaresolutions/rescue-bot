@@ -14,7 +14,22 @@ make format          # prettier on web/, dprint on .md / .toml
 
 ## Tests
 
-535 vitest tests in `workers/test/`. They use a `FakeD1` stub pattern + `setup.ts` helpers; no remote calls.
+The unit tests need Git, Bash, Make, `shasum` and Node.js 22 (22.19 or later) with npm. They don't need a Cloudflare account, `.env`, `org.env` or `make cf-setup`.
+
+In a new clone, run these from the repository root. CI runs the same steps:
+
+```bash
+make deps                                  # npm ci in web/ and workers/
+node workers/scripts/gen-instructions.js   # writes workers/src/instructions.ts
+node workers/scripts/gen-guides.js         # writes workers/src/guides.ts
+make test                                  # worktree shell test, then vitest
+```
+
+The two generated files are gitignored. Re-run the generators when their sources change (`agents/`, `site/agent-instruction.md`, `resources/`, `shared/species-catalog.json`).
+
+The root `package.json` has no `test` script, so `npm test` fails there. `make test` runs `workers/test/worktree-workflow.test.sh`, then `npm test` in `workers/`, which runs the vitest tests in `workers/test/`. It doesn't run the integration, watchdog or Playwright tests, or the evals.
+
+The vitest tests use a `FakeD1` stub pattern + `setup.ts` helpers; no remote calls. After the setup above, you can run them without the shell test:
 
 ```bash
 cd workers && npx vitest run                     # one-shot

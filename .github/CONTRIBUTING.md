@@ -8,7 +8,7 @@ Thank you for your interest in contributing!
 2. Clone your fork
 3. Create a branch: `git checkout -b feature/your-feature`
 4. Make changes
-5. Run tests: `npm test`
+5. Run the unit tests from the repository root: `make test` (new clone? follow the [unit test setup](../docs/contributing.md#tests) first)
 6. Commit: `git commit -m "feat: description"`
 7. Push and create PR
 
@@ -34,7 +34,7 @@ Use conventional commits:
 - Add unit tests for new utilities
 - Update integration tests for API changes
 - Run `make eval` for agent behavior tests
-- Run `make test` for full test suite
+- Run `make test` for unit tests
 
 ## Pull Requests
 

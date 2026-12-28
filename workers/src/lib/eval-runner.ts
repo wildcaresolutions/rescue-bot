@@ -25,7 +25,7 @@ function digitsOnly(value: string | null | undefined): string {
 
 function responseHasPhone(response: string, phone: string | null): boolean {
   const phoneDigits = digitsOnly(phone)
-  if (!phoneDigits) return true
+  if (!phoneDigits) return false
   const responseDigits = digitsOnly(response)
   return responseDigits.includes(phoneDigits) || responseDigits.includes(phoneDigits.slice(-7))
 }

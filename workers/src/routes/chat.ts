@@ -32,6 +32,7 @@ import { logWarn, logError } from '../lib/logger'
 import { overlayTenant } from '../lib/draft'
 import { resolveSession, tenantCookiePrefix } from '../lib/auth'
 import { EVAL_USAGE_MARKER, readEvalOverrides, resolveReasoningEffort } from '../lib/eval-overrides'
+import { captureSessionLocation, readSessionLocation, requestLocationHint, sessionLocationContext } from '../lib/session-context'
 
 /**
  * Draft preview: the admin preview iframe sends X-Preview-Draft so the operator
@@ -182,6 +183,8 @@ type RunMainChatOptions = {
   privateContext?: string
   userMessageId?: string
   linkPhotoId?: string
+  /** Request start, including photo recognition and other pre-chat work. */
+  startedAt?: number
 }
 
 function pacificNowString(): string {
@@ -199,9 +202,11 @@ async function loadChatHistory(
 ): Promise<ChatHistory> {
   try {
     const { results } = await db.prepare(
-      `SELECT role, content FROM messages
-       WHERE session_id = ? AND tenant_id = ? AND message_type = 'chat' AND role IN ('user','assistant')
-       ORDER BY timestamp ASC LIMIT ?`,
+      `SELECT role, content FROM (
+         SELECT role, content, timestamp FROM messages
+         WHERE session_id = ? AND tenant_id = ? AND message_type = 'chat' AND role IN ('user','assistant')
+         ORDER BY timestamp DESC LIMIT ?
+       ) ORDER BY timestamp ASC`,
     ).bind(sessionId, tenantId, HISTORY_LIMIT).all() as { results: Array<{ role: string; content: string }> }
     return results.map(r => ({ role: r.role as 'user' | 'assistant', content: r.content }))
   } catch (e) {
@@ -229,11 +234,54 @@ async function buildMainSystemPrompt(opts: {
   return systemPrompt
 }
 
+function deviceTypeFromUserAgent(ua: string): string {
+  if (!/Mobile|Android|iPhone|iPad/i.test(ua)) return 'desktop'
+  return /iPad|Tablet/i.test(ua) ? 'tablet' : 'mobile'
+}
+
+/** Mark the persisted user turn when no assistant row should be fabricated. */
+async function recordTurnFailure(
+  db: D1Database,
+  sessionId: string,
+  tenantId: string,
+  userMessageId: string,
+  errorType: string,
+  totalTime: number,
+): Promise<void> {
+  try {
+    await db.prepare(
+      `UPDATE messages SET error_type = ?, total_time = ?
+       WHERE session_id = ? AND tenant_id = ? AND message_id = ? AND role = 'user'`,
+    ).bind(errorType.slice(0, 64), Math.max(0, Math.round(totalTime)), sessionId, tenantId, userMessageId).run()
+  } catch (e) {
+    logError('chat/record-turn-failure-failed', { error: e })
+  }
+}
+
+async function analyzeAfterTurn(
+  db: D1Database,
+  tenantId: string,
+  sessionId: string,
+  ua: string,
+): Promise<void> {
+  try {
+    await quickAnalyzeSession(db, tenantId, sessionId, deviceTypeFromUserAgent(ua))
+  } catch (e) {
+    logError('chat/analyze-session-failed', { error: e })
+  }
+}
+
 async function runMainChat(
   c: ChatContext,
   opts: RunMainChatOptions,
 ): Promise<Response> {
+  const startedAt = opts.startedAt ?? Date.now()
+  const clientIp = c.req.header('CF-Connecting-IP') ?? null
   const tenant = c.get('tenant')!
+  const requestLocation = requestLocationHint(c.req.raw)
+  const locationHint = requestLocation
+    ? await captureSessionLocation(c.env.DB, opts.sessionId, opts.tenantId, requestLocation)
+    : await readSessionLocation(c.env.DB, opts.sessionId, opts.tenantId)
   const history = await loadChatHistory(c.env.DB, opts.sessionId, opts.tenantId)
   const userTurnsSoFar = history.filter((h) => h.role === 'user').length
   const turnNumber = userTurnsSoFar + 1
@@ -244,15 +292,15 @@ async function runMainChat(
     sessionId: opts.sessionId,
     ragQuery: opts.ragQuery ?? opts.visibleUserMessage,
     turnNumber,
-    privateContext: opts.privateContext,
+    privateContext: [sessionLocationContext(locationHint), opts.privateContext].filter(Boolean).join('\n\n') || undefined,
   })
 
   const userMsgId = opts.userMessageId ?? `msg-${crypto.randomUUID()}`
   try {
     await c.env.DB.prepare(
-      `INSERT INTO messages (session_id, message_id, role, content, timestamp, message_type, tenant_id)
-       VALUES (?, ?, 'user', ?, ?, 'chat', ?) ON CONFLICT (message_id) DO NOTHING`,
-    ).bind(opts.sessionId, userMsgId, opts.visibleUserMessage, Date.now(), opts.tenantId).run()
+      `INSERT INTO messages (session_id, message_id, role, content, timestamp, message_type, client_ip, tenant_id)
+       VALUES (?, ?, 'user', ?, ?, 'chat', ?, ?) ON CONFLICT (message_id) DO NOTHING`,
+    ).bind(opts.sessionId, userMsgId, opts.visibleUserMessage, Date.now(), clientIp, opts.tenantId).run()
     if (opts.linkPhotoId) {
       await c.env.DB.prepare(`UPDATE photos SET message_id = ? WHERE id = ?`)
         .bind(userMsgId, opts.linkPhotoId).run()
@@ -276,7 +324,11 @@ async function runMainChat(
   // DEFAULT_MAIN_CHAT_MODEL. If all attempts fail, we return a clean 502 so the
   // widget shows its error + direct-phone fallback message.
   let capturedUsage: unknown = null
+  let activeModel = ''
+  let streamError: string | null = null
+  const terminalErrors = new Map<string, string>()
   let primed: PrimedChatStream
+  let timeToFirstToken: number
   try {
     primed = await openChatStreamWithFallback({
       env: c.env,
@@ -287,13 +339,22 @@ async function runMainChat(
       reasoningEffort,
       onUsage: (u: unknown) => { capturedUsage = u },
       onResetUsage: () => { capturedUsage = null },
+      onStreamError: ({ model, errorType }) => {
+        terminalErrors.set(model, errorType)
+        if (activeModel === model) streamError = errorType
+      },
     })
+    timeToFirstToken = Math.max(0, Date.now() - startedAt)
   } catch (e) {
     logError('chat/ai-gateway-stream-open-failed', { model: modelName, fallbackModel, error: e })
+    const totalTime = Math.max(0, Date.now() - startedAt)
+    await recordTurnFailure(c.env.DB, opts.sessionId, opts.tenantId, userMsgId, 'ai_stream_open_failed', totalTime)
+    await analyzeAfterTurn(c.env.DB, opts.tenantId, opts.sessionId, c.req.header('User-Agent') || '')
     return new Response('Assistant temporarily unavailable', { status: 502 })
   }
 
-  const activeModel = primed.model
+  activeModel = primed.model
+  streamError = terminalErrors.get(activeModel) ?? null
   const activeReasoningEffort = primed.reasoningEffort
   const encoder = new TextEncoder()
   const sessionId = opts.sessionId
@@ -341,6 +402,7 @@ async function runMainChat(
         safeEnqueue(encoder.encode(value))
       }
     } catch (e) {
+      streamError = streamError ?? 'ai_stream_read_failed'
       logError('chat/ai-gateway-stream-read-failed', { model: activeModel, error: e })
     } finally {
       try { reader.releaseLock() } catch { /* already released */ }
@@ -356,16 +418,29 @@ async function runMainChat(
       }
     }
 
+    const totalTime = Math.max(0, Date.now() - startedAt)
+    if (!fullText && !streamError) streamError = 'ai_empty_response'
+
     if (fullText) {
       const msgId = `msg-${crypto.randomUUID()}`
       try {
         await c.env.DB.prepare(
-          `INSERT INTO messages (session_id, message_id, role, content, timestamp, message_type, tenant_id)
-           VALUES (?, ?, 'assistant', ?, ?, 'chat', ?) ON CONFLICT (message_id) DO NOTHING`,
-        ).bind(sessionId, msgId, fullText.slice(0, MAX_CONTENT_LEN), Date.now(), tenantId).run()
-        const deviceType = /Mobile|Android|iPhone|iPad/i.test(ua)
-          ? (/iPad|Tablet/i.test(ua) ? 'tablet' : 'mobile') : 'desktop'
-        await quickAnalyzeSession(c.env.DB, tenantId, sessionId, deviceType)
+          `INSERT INTO messages (
+             session_id, message_id, role, content, timestamp, message_type,
+             time_to_first_token, total_time, error_type, client_ip, tenant_id
+           ) VALUES (?, ?, 'assistant', ?, ?, 'chat', ?, ?, ?, ?, ?)
+           ON CONFLICT (message_id) DO NOTHING`,
+        ).bind(
+          sessionId,
+          msgId,
+          fullText.slice(0, MAX_CONTENT_LEN),
+          Date.now(),
+          timeToFirstToken,
+          totalTime,
+          streamError,
+          clientIp,
+          tenantId,
+        ).run()
       } catch (e) {
         logError('chat/persist-assistant-message-failed', { error: e })
       }
@@ -373,7 +448,10 @@ async function runMainChat(
         await logUsage(c.env, tenantId, activeModel, capturedUsage).catch(e =>
           logError('chat/log-usage-failed', { error: e }))
       }
+    } else {
+      await recordTurnFailure(c.env.DB, sessionId, tenantId, userMsgId, streamError ?? 'ai_empty_response', totalTime)
     }
+    await analyzeAfterTurn(c.env.DB, tenantId, sessionId, ua)
   })()
 
   c.executionCtx.waitUntil(pump)
@@ -392,6 +470,14 @@ const chat = new Hono<{ Bindings: Env; Variables: Variables }>()
 chat.post('/api/sessions', async (c) => {
   const id = crypto.randomUUID()
   const tenant = c.get('tenant')
+  const locationHint = requestLocationHint(c.req.raw)
+  if (tenant && locationHint) {
+    try {
+      await captureSessionLocation(c.env.DB, id, tenant.id, locationHint)
+    } catch (e) {
+      logWarn('sessions/location-capture-failed', { error: e })
+    }
+  }
 
   // When photo uploads are enabled for this tenant, mint a session token. The
   // client passes it as Authorization: Bearer <token> on photo endpoints. If
@@ -408,6 +494,24 @@ chat.post('/api/sessions', async (c) => {
   }
 
   return c.json({ id, session_token })
+})
+
+// Re-mint photo auth for an EXISTING session after a widget reload. Creating a
+// fresh session and borrowing its token cannot work: validation is keyed on
+// both session_id and tenant_id.
+chat.post('/api/sessions/:id/photo-token', async (c) => {
+  const sessionId = c.req.param('id')
+  if (!validSessionId(sessionId)) return badRequest(c, 'Invalid session ID')
+  const tenant = c.get('tenant')
+  if (!tenant) return badRequest(c, 'Tenant required')
+  if (!photoUploadsEnabled(tenant)) return forbidden(c, 'Photo uploads not enabled for this tenant')
+  try {
+    const sessionToken = await mintSessionToken(c.env, sessionId, tenant.id)
+    return c.json({ session_token: sessionToken })
+  } catch (e) {
+    logError('sessions/photo-token-mint-failed', { error: e })
+    return c.json({ error: 'Failed to mint photo token' }, 500)
+  }
 })
 
 chat.get('/api/sessions/:id', async (c) => {
@@ -626,6 +730,7 @@ chat.delete('/api/sessions/:id/photo/:photoId', async (c) => {
 // ── Chat ──────────────────────────────────────────────────────────────────────
 
 chat.post('/api/sessions/:id', async (c) => {
+  const requestStartedAt = Date.now()
   const sessionId = c.req.param('id')
   if (!validSessionId(sessionId)) return badRequest(c, 'Invalid session ID')
 
@@ -667,7 +772,7 @@ chat.post('/api/sessions/:id', async (c) => {
   // path + tool-call metadata persistence. Otherwise it shares everything
   // (history, RAG, system prompt, persistence) with the text-only path.
   if (photoId) {
-    return handlePhotoMessage(c, sessionId, tenantId, photoId, userMessage)
+    return handlePhotoMessage(c, sessionId, tenantId, photoId, userMessage, requestStartedAt)
   }
 
   if (!userMessage) return badRequest(c, 'message required')
@@ -680,6 +785,7 @@ chat.post('/api/sessions/:id', async (c) => {
     tenantId,
     visibleUserMessage: userMessage,
     ragQuery: userMessage,
+    startedAt: requestStartedAt,
   })
 })
 
@@ -765,6 +871,7 @@ async function handlePhotoMessage(
   tenantId: string,
   photoId: string,
   userMessage: string,
+  startedAt: number,
 ): Promise<Response> {
   if (!validSessionId(photoId)) return badRequest(c, 'Invalid photo_id')
   const tenant = c.get('tenant')!
@@ -886,6 +993,7 @@ async function handlePhotoMessage(
     privateContext: buildPhotoPrivateContext(photoId, metadata),
     userMessageId: userMsgId,
     linkPhotoId: photoId,
+    startedAt,
   })
 }
 

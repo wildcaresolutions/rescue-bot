@@ -57,7 +57,7 @@ Routes are defined in `workers/src/index.ts` (top-level + middleware) and `worke
 | `POST` | `/admin/evals/:id/run` | Run a scenario. |
 | `GET` | `/admin/evals/:id/results` | Per-scenario result history. |
 | `GET` | `/admin/feature-flags` | Read tenant feature flags. |
-| `PUT` | `/admin/feature-flags` | Update tenant feature flags (platform admin only). |
+| `POST` | `/admin/feature-flags` | Update tenant feature flags (platform admin only). |
 | `POST` | `/admin/onboarding/brand-extract` | Extract brand palette + fonts from a URL. |
 | `POST` | `/admin/onboarding/website-harvest` | Harvest contact info / hours from a URL. |
 | `POST` | `/admin/agent` | Copilot streaming endpoint (line-delimited protocol). |

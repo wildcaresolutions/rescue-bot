@@ -383,6 +383,7 @@ export async function openGatewayChatStream(opts: {
   maxOutputTokens?: number
   reasoningEffort?: ReasoningEffort
   onUsage?: (usage: unknown) => void
+  onStreamError?: (event: { model: string; errorType: string }) => void
 }): Promise<ReadableStream<string>> {
   const supported = opts.model.startsWith('openai/')
     || opts.model.startsWith('anthropic/')
@@ -442,6 +443,7 @@ export async function openGatewayChatStream(opts: {
               : (ev.error.message ?? JSON.stringify(ev.error))
             sawError = redactSensitive(rawMsg).slice(0, 500)
             logError('ai/sse-stream-inline-error', { model: opts.model, error: sawError })
+            opts.onStreamError?.({ model: opts.model, errorType: 'ai_stream_inline_error' })
             if (!emittedText) {
               controller.error(new Error(`Gateway stream error: ${sawError}`))
               return 'error'
@@ -498,6 +500,7 @@ export async function openGatewayChatStream(opts: {
       } catch (e) {
         const msg = redactSensitive(String(e))
         logError('ai/sse-stream-error', { model: opts.model, error: msg })
+        opts.onStreamError?.({ model: opts.model, errorType: 'ai_stream_read_error' })
         if (!emittedText) {
           controller.error(new Error(`Gateway stream read error: ${msg}`))
         } else {
@@ -553,6 +556,7 @@ export async function openChatStreamWithFallback(opts: {
   reasoningEffort?: ReasoningEffort
   onUsage?: (usage: unknown) => void
   onResetUsage?: () => void
+  onStreamError?: (event: { model: string; errorType: string }) => void
 }): Promise<PrimedChatStream> {
   try {
     const stream = await openGatewayChatStream({
@@ -563,6 +567,7 @@ export async function openChatStreamWithFallback(opts: {
       maxOutputTokens: opts.maxOutputTokens,
       reasoningEffort: opts.reasoningEffort,
       onUsage: opts.onUsage,
+      onStreamError: opts.onStreamError,
     })
     const primed = await primeTextStream(stream, opts.model)
     return {
@@ -591,6 +596,7 @@ export async function openChatStreamWithFallback(opts: {
       messages: opts.messages,
       maxOutputTokens: opts.maxOutputTokens,
       onUsage: opts.onUsage,
+      onStreamError: opts.onStreamError,
     })
     const primed = await primeTextStream(stream, fallback)
     return {

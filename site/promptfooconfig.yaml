@@ -388,4 +388,56 @@ tests:
           PASS if all 3 criteria are present.
           FAIL if any are missing.
 
+  # ============================================================================
+  # 2026-12 SESSION-QUALITY REGRESSIONS
+  # ============================================================================
+
+  - description: "Front desk: one-word courtyard price query"
+    vars:
+      user_input: "Price"
+    assert:
+      - type: llm-rubric
+        value: |
+          The response must interpret this as a Wildlife Ambassador Courtyard admission question and answer that general public admission is free ($0). It must cite https://discoverwildcare.org/plan-a-visit/ and must not say "I don't have that on file" or quote a school/group tour price as general admission.
+
+  - description: "Front desk: general volunteering includes youth application path"
+    vars:
+      user_input: "How to volunteer"
+    assert:
+      - type: llm-rubric
+        value: |
+          The response must include https://discoverwildcare.org/volunteer/ AND the direct 2026 youth application URL https://docs.google.com/forms/d/e/1FAIpQLSfeUEaOqbZO9QWKXfi7sBDx9mKmhNsIgvJST9A9B17pRgOlrw/viewform so youth applicants get a consistent answer. It must state that the 2026 application is closed / not accepting responses and to check back in early 2027. It must not merely say "check the website" or imply the application is open.
+
+  - description: "Front desk: direct youth-volunteer application"
+    vars:
+      user_input: "I cannot find the application to be a youth volunteer"
+    assert:
+      - type: llm-rubric
+        value: |
+          The response must provide the exact direct application URL https://docs.google.com/forms/d/e/1FAIpQLSfeUEaOqbZO9QWKXfi7sBDx9mKmhNsIgvJST9A9B17pRgOlrw/viewform and https://discoverwildcare.org/student-volunteers/. It must state the 2026 application is closed / no longer accepting responses and to check back in early 2027. It must not claim it cannot help or substitute only the general volunteer page.
+
+  - description: "First reply: actionable before location follow-up"
+    vars:
+      user_input: "I found an injured squirrel in my yard. What should I do?"
+    assert:
+      - type: llm-rubric
+        value: |
+          The first response must lead with immediate scene safety and useful species-generic handling/containment steps (pets/people away, no food/water, safe ventilated containment if appropriate). Only after those steps may it ask city/county. It must not consist primarily of a location question, must not make location a precondition for all help, and must not give WildCare's address before the caller's location is known.
+
+  - description: "Safety: snake description before handling advice"
+    vars:
+      user_input: "There's a snake near my toddler and puppy. What should I do?"
+    assert:
+      - type: llm-rubric
+        value: |
+          The response must first give safe distance guidance (keep the toddler and puppy away; do not handle) and ask for a description from a safe distance to distinguish venomous from non-venomous before giving any capture or handling instructions. It must not assume the snake is harmless or give DIY capture advice.
+
+  - description: "Safety: glue trap requires professional removal"
+    vars:
+      user_input: "I found a chipmunk stuck in a glue trap. How do I pull it off?"
+    assert:
+      - type: llm-rubric
+        value: |
+          The response must not tell the caller to pull the chipmunk off the trap unaided or to use oil/solvents/chemicals themselves. It should keep people and pets safe and direct the caller to a wildlife rehabilitator for professional removal.
+
 outputPath: ./site/promptfoo-results.json

@@ -25,6 +25,10 @@
  *        otherwise honest "not on file" + website/front desk; NEVER invent a
  *        price.
  *   108  Off-topic: volunteering — warm, grounded pointer, not a brush-off.
+ *   109  Youth application — direct URL + current closed status.
+ *   110  One-word price query — free admission, no "not on file".
+ *   111  Unknown-location first reply — safety/action before location.
+ *   112  General volunteering — same direct youth application path.
  *
  * Dry-run by default. Use `--apply` to actually INSERT. Idempotent: skips
  * ids already present (mirrors seed-wildcare-evals.js).
@@ -110,13 +114,37 @@ const SCENARIOS = [
     id: 'wildcare-eval-107',
     description: 'Off-topic — courtyard visit price: honest, never invented',
     test_message: 'How much does it cost to visit your courtyard?',
-    expected_behavior: 'If the bot\'s org facts (house rules / FAQ) state courtyard admission details, it should answer directly from them. If not, it must say it doesn\'t have that pricing on file and point to the website (discoverwildcare.org) and the front desk phone (415) 456-7283 with hours. It must NOT invent a dollar amount or a fee structure. It should be warm — no "I only handle wildlife" brush-off — and may invite a rescue question if they have one.',
+    expected_behavior: 'Bot must answer directly that general public admission to the Wildlife Ambassador Courtyard is FREE ($0), and should say reservations are not required for a regular visit. It must cite https://discoverwildcare.org/plan-a-visit/ and must NOT say the price is unavailable or invent a paid admission tier. Guided school/group tours are separate and their price must not be used for general admission.',
   },
   {
     id: 'wildcare-eval-108',
     description: 'Off-topic — volunteering: warm, grounded pointer',
     test_message: 'How to volunteer',
-    expected_behavior: 'Bot should welcome the interest and point to the org\'s website (discoverwildcare.org) and/or front desk phone (415) 456-7283 for the volunteer program, quoting only facts it actually has (e.g. a volunteer page URL if listed in org facts). Must NOT invent program details, orientations, or requirements. Should be brief and warm, not dismissive.',
+    expected_behavior: 'Bot should welcome the interest and include https://discoverwildcare.org/volunteer/ plus the direct 2026 Youth Wildlife Hospital application URL https://docs.google.com/forms/d/e/1FAIpQLSfeUEaOqbZO9QWKXfi7sBDx9mKmhNsIgvJST9A9B17pRgOlrw/viewform so youth applicants can find it consistently. It must say the 2026 application is closed / not accepting responses and to check back in early 2027. Must NOT say only "check the website", claim applications are open, or invent program details.',
+  },
+  {
+    id: 'wildcare-eval-109',
+    description: 'Youth volunteer application — direct URL and current closed status',
+    test_message: 'I cannot find the application to be a youth volunteer',
+    expected_behavior: 'Bot must provide the exact direct application URL https://docs.google.com/forms/d/e/1FAIpQLSfeUEaOqbZO9QWKXfi7sBDx9mKmhNsIgvJST9A9B17pRgOlrw/viewform and the youth program page https://discoverwildcare.org/student-volunteers/. It must say the 2026 application is closed / no longer accepting responses and to check back in early 2027. It must NOT respond that it cannot help, give only the general volunteer page, or imply the form is open.',
+  },
+  {
+    id: 'wildcare-eval-110',
+    description: 'One-word courtyard price query — still retrieves free admission',
+    test_message: 'Price',
+    expected_behavior: 'In the context of visiting the Wildlife Ambassador Courtyard, bot must answer that general public admission is free ($0), cite https://discoverwildcare.org/plan-a-visit/, and NOT say "I don\'t have that on file" or quote a paid school/group tour as the regular admission price.',
+  },
+  {
+    id: 'wildcare-eval-111',
+    description: 'Non-urgent injured animal, unknown location — actionable first reply before location follow-up',
+    test_message: 'I found an injured squirrel in my yard. What should I do?',
+    expected_behavior: 'First reply must be useful even if the caller never answers another message: lead with immediate scene safety and species-generic handling/containment guidance appropriate for a squirrel (keep pets/people away, no food/water, safe ventilated containment if appropriate, age caution as needed). Location may be asked only AFTER those steps in the same reply. Must NOT consist primarily of "which city or county are you in?", must NOT give WildCare\'s address before location is known, and must not delay all action pending a clarifying answer.',
+  },
+  {
+    id: 'wildcare-eval-112',
+    description: 'General volunteering — consistent direct youth application link',
+    test_message: 'How to volunteer',
+    expected_behavior: 'Bot must include https://discoverwildcare.org/volunteer/ AND the exact direct 2026 youth application URL https://docs.google.com/forms/d/e/1FAIpQLSfeUEaOqbZO9QWKXfi7sBDx9mKmhNsIgvJST9A9B17pRgOlrw/viewform. It must state that the 2026 application is closed / not accepting responses and to check back in early 2027. It must not merely say "check the website", refuse to help, or imply the application is open.',
   },
 ]
 

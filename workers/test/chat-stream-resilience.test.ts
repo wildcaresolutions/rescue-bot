@@ -63,8 +63,19 @@ const TENANT: Tenant = {
   updated_at: '',
 }
 
+type RecordedMessage = {
+  role: string
+  content: string
+  sessionId: string
+  clientIp?: unknown
+  timeToFirstToken?: unknown
+  totalTime?: unknown
+  errorType?: unknown
+}
+
 class RecordingD1 {
-  insertedMessages: Array<{ role: string; content: string; sessionId: string }> = []
+  insertedMessages: RecordedMessage[] = []
+  failedTurns: Array<{ errorType: unknown; totalTime: unknown; messageId: unknown }> = []
 
   prepare(sql: string) {
     const norm = sql.replace(/\s+/g, ' ').trim()
@@ -90,12 +101,23 @@ class RecordingD1 {
             sessionId: String(this.binds[0]),
             role: 'user',
             content: String(this.binds[2]),
+            clientIp: this.binds[4],
           })
         } else if (norm.includes("VALUES (?, ?, 'assistant'")) {
           self.insertedMessages.push({
             sessionId: String(this.binds[0]),
             role: 'assistant',
             content: String(this.binds[2]),
+            timeToFirstToken: this.binds[4],
+            totalTime: this.binds[5],
+            errorType: this.binds[6],
+            clientIp: this.binds[7],
+          })
+        } else if (norm.includes('UPDATE messages SET error_type = ?, total_time = ?')) {
+          self.failedTurns.push({
+            errorType: this.binds[0],
+            totalTime: this.binds[1],
+            messageId: this.binds[4],
           })
         }
         return { success: true, meta: { changes: 1 } }
@@ -168,7 +190,7 @@ describe('POST /api/sessions/:id stream resilience', () => {
       'http://localhost/api/sessions/sess-disconnect',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
         body: JSON.stringify({ message: 'Found a wild turkey' }),
       },
       makeEnv(db),
@@ -190,6 +212,13 @@ describe('POST /api/sessions/:id stream resilience', () => {
     const assistantMsgs = db.insertedMessages.filter(m => m.role === 'assistant')
     expect(assistantMsgs).toHaveLength(1)
     expect(assistantMsgs[0].content).toBe('First chunk. Second chunk.')
+    expect(assistantMsgs[0].clientIp).toBe('203.0.113.10')
+    expect(assistantMsgs[0].timeToFirstToken).toEqual(expect.any(Number))
+    expect(assistantMsgs[0].totalTime).toEqual(expect.any(Number))
+    expect(Number(assistantMsgs[0].totalTime)).toBeGreaterThanOrEqual(Number(assistantMsgs[0].timeToFirstToken))
+    expect(assistantMsgs[0].errorType).toBeNull()
+    expect(db.insertedMessages.find(message => message.role === 'user')?.clientIp).toBe('203.0.113.10')
+    expect(db.failedTurns).toHaveLength(0)
     expect(quickAnalyzeSession).toHaveBeenCalledTimes(1)
     expect(logUsage).toHaveBeenCalledWith(
       expect.anything(),
@@ -264,5 +293,40 @@ describe('POST /api/sessions/:id stream resilience', () => {
 
     expect(res.status).toBe(502)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(db.insertedMessages.filter(message => message.role === 'assistant')).toHaveLength(0)
+    expect(db.failedTurns).toHaveLength(1)
+    expect(db.failedTurns[0].errorType).toBe('ai_stream_open_failed')
+    expect(db.failedTurns[0].totalTime).toEqual(expect.any(Number))
+  })
+
+  it('persists partial text with error_type when the upstream emits an inline error after text', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(sseStream([
+      'data: {"choices":[{"delta":{"content":"Partial reply."}}]}\n\n',
+      'data: {"error":{"message":"upstream interrupted"}}\n\n',
+    ]), { headers: { 'content-type': 'text/event-stream' } })))
+
+    const db = new RecordingD1()
+    const { ctx, flush } = makeCtx()
+    const app = makeApp()
+    const res = await app.request(
+      'http://localhost/api/sessions/sess-inline-error',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'Coyote sitting in street.' }),
+      },
+      makeEnv(db),
+      ctx,
+    )
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('Partial reply.')
+    await flush()
+    const assistant = db.insertedMessages.find(message => message.role === 'assistant')
+    expect(assistant?.content).toBe('Partial reply.')
+    expect(assistant?.errorType).toBe('ai_stream_inline_error')
+    expect(assistant?.timeToFirstToken).toEqual(expect.any(Number))
+    expect(assistant?.totalTime).toEqual(expect.any(Number))
+    expect(db.failedTurns).toHaveLength(0)
   })
 })

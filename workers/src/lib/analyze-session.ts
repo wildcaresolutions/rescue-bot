@@ -8,6 +8,7 @@
 import { parseOrgConfig } from './tenant-loader'
 import { matchTriage, type TenantTriageRule } from './match-triage'
 import type { SpeciesConfig } from './compile-instruction'
+import { EMAIL_RE, PHONE_RE } from './pii-redact'
 
 /** Species where hands-on capture advice is a danger to the caller, not
  *  help. When a generic triage rule's hint suggests containment for one of
@@ -40,39 +41,53 @@ function skipSpeciesHint(
   return null
 }
 
+type ContactExtraction = {
+  contactInfo: string | null
+  hasContactInfo: boolean
+}
+
+/** Extract only caller-supplied contact details, never bot examples/phone fallback text. */
+export function extractUserContact(rawUserContent: string): ContactExtraction {
+  const phones = [...rawUserContent.matchAll(PHONE_RE)]
+    .map(match => match[0].trim())
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .slice(0, 5)
+  const emails = [...rawUserContent.matchAll(EMAIL_RE)]
+    .map(match => match[0])
+    .filter((value, index, all) => all.findIndex(other => other.toLowerCase() === value.toLowerCase()) === index)
+    .slice(0, 5)
+  const nameMatch = rawUserContent.match(/\bmy name is\s+([a-z][a-z'’-]*(?:\s+[a-z][a-z'’-]*)?)/i)
+  const requestsCallback = /call me|contact me|please call|my (?:name|number|email|phone) is|reach me/i.test(rawUserContent)
+  const hasContactInfo = phones.length > 0 || emails.length > 0 || Boolean(nameMatch) || requestsCallback
+
+  return {
+    hasContactInfo,
+    contactInfo: hasContactInfo ? JSON.stringify({
+      phone: phones.length ? phones.join(', ') : null,
+      email: emails.length ? emails.join(', ') : null,
+      name: nameMatch?.[1] || null,
+    }) : null,
+  }
+}
+
 export async function quickAnalyzeSession(db: D1Database, tenantId: string, sessionId: string, deviceType = 'unknown') {
   const { results: msgs } = await db.prepare(
-    `SELECT role, content FROM messages WHERE session_id = ? AND tenant_id = ? AND message_type = 'chat' ORDER BY timestamp ASC LIMIT 50`,
+    `SELECT role, content FROM messages WHERE session_id = ? AND tenant_id = ? AND message_type = 'chat' ORDER BY timestamp ASC`,
   ).bind(sessionId, tenantId).all()
 
-  // Threshold is <2 (not <3) because callers sometimes dump a full report —
-  // species, situation, name, phone — into a single user message, bot replies
-  // once, conversation ends. Skipping those at <3 hides legitimate action
-  // items (e.g. callers who left contact info in one block).
-  if (msgs.length < 2) return
+  const rawUserContent = msgs
+    .filter(m => m.role === 'user')
+    .map(m => (m.content as string || ''))
+    .join('\n')
+  const userContent = rawUserContent.toLowerCase()
+  const contact = extractUserContact(rawUserContent)
+  const hasContactInfo = contact.hasContactInfo
+  const contactInfo = contact.contactInfo
 
-  const allContent = msgs.map(m => (m.content as string || '').toLowerCase()).join(' ')
-  const userContent = msgs.filter(m => m.role === 'user').map(m => (m.content as string || '').toLowerCase()).join(' ')
-
-  // Detect contact info (callback requested)
-  const hasPhone = /\b\d{3}[-.]?\d{3}[-.]?\d{4}\b/.test(allContent) &&
-    msgs.some(m => m.role === 'user' && /\d{3}[-.]?\d{3}[-.]?\d{4}/.test(m.content as string))
-  const hasEmail = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/.test(userContent)
-  const requestsCallback = /call me|contact me|please call|my (name|number|email|phone) is|reach me/i.test(userContent)
-  const hasContactInfo = hasPhone || hasEmail || requestsCallback
-
-  // Extract contact info
-  let contactInfo: string | null = null
-  if (hasContactInfo) {
-    const phoneMatch = userContent.match(/\b(\d{3}[-.]?\d{3}[-.]?\d{4})\b/)
-    const emailMatch = userContent.match(/\b([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})\b/)
-    const nameMatch = userContent.match(/my name is ([a-z]+ ?[a-z]*)/i)
-    contactInfo = JSON.stringify({
-      phone: phoneMatch?.[1] || null,
-      email: emailMatch?.[1] || null,
-      name: nameMatch?.[1] || null,
-    })
-  }
+  // A failed assistant turn still needs follow-up when the caller supplied
+  // contact details. Otherwise retain the old two-message minimum so a bare
+  // user-only "hello" doesn't create a low-value analysis row.
+  if (msgs.length < 2 && !hasContactInfo) return
 
   // Detect urgency — tenant rules override defaults, defaults fill in gaps
   const tenantRow = await db.prepare('SELECT org_config FROM tenants WHERE id = ?').bind(tenantId).first<{ org_config: string | null }>()

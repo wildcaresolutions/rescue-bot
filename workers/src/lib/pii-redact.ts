@@ -52,12 +52,12 @@ export interface RedactionResult {
 // US phone-number heuristic. Anchored on bounding non-digits to avoid
 // matching parts of longer numeric sequences (would otherwise eat the
 // middle of SSNs / credit cards / random 10-digit strings).
-const PHONE_RE = /(?<![\d-])(?:\+?1[\s.-]?)?\(?(\d{3})\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?![\d-])/g
+export const PHONE_RE = /(?<![\d-])(?:\+?1[\s.-]?)?\(?(\d{3})\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?![\d-])/g
 
 // Email — RFC 5322 isn't fully regex-able; this matches the practical 99%
 // shape. Conservative on edges (no leading dot, no double-dot, common
 // TLDs from 2 to 10 chars).
-const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,10}(?![A-Za-z0-9])/g
+export const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,10}(?![A-Za-z0-9])/g
 
 // SSN: nnn-nn-nnnn. Strict format — no ambiguity with phones.
 const SSN_RE = /(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])/g

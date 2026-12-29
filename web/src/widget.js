@@ -724,9 +724,8 @@ async function initializeChat() {
             capImages: Number(session.photo_count.cap_images ?? 3),
             capVideos: Number(session.photo_count.cap_videos ?? 1),
           }
-          // Existing session has no token in memory yet — re-mint by creating
-          // a fresh session row server-side. Cleaner than persisting tokens
-          // across reloads.
+          // Existing session has no token in memory yet — re-mint auth for
+          // THIS session. A token from a fresh session cannot authorize it.
           if (session.photo_count.cap_images > 0) {
             await refreshSessionToken()
           }
@@ -784,12 +783,18 @@ async function createNewSession() {
 // when the in-memory token was lost on page reload). Best-effort — failure
 // just disables photo upload until next createNewSession().
 async function refreshSessionToken() {
+  if (!currentSessionId) return
   try {
-    const session = await createSession()
-    // Discard the new session_id; only the token matters. The new session
-    // row is harmless leftover state — picked up by next retention sweep.
-    currentSessionToken = session.session_token ?? null
+    const res = await fetch(`${API_BASE}/sessions/${currentSessionId}/photo-token`, {
+      method: 'POST',
+      headers: _tenantHeaders({ 'Content-Type': 'application/json' }),
+      body: '{}',
+    })
+    if (!res.ok) throw new Error(`Photo token refresh failed: ${res.status}`)
+    const data = await res.json()
+    currentSessionToken = data.session_token ?? null
   } catch (e) {
+    currentSessionToken = null
     console.warn('[widget] refreshSessionToken failed:', e)
   }
 }

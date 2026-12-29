@@ -46,14 +46,17 @@ export async function getSession(sessionId, headers = {}) {
  * The Worker injects current time and loads conversation history from D1 automatically.
  */
 export async function uploadPhoto(sessionId, sessionToken, file, headers = {}) {
+  const formData = new FormData()
+  formData.set('photo', file, file.name || 'photo.jpg')
+  formData.set('kind', file.type?.startsWith('video/') ? 'video' : 'image')
   const response = await fetch(`${API_BASE}/sessions/${sessionId}/photo`, {
     method: 'POST',
+    // FormData supplies the multipart boundary; do not set Content-Type here.
     headers: tenantHeaders({
-      'Content-Type': file.type || 'application/octet-stream',
       Authorization: `Bearer ${sessionToken}`,
       ...headers,
     }),
-    body: file,
+    body: formData,
   })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
@@ -74,10 +77,11 @@ export async function deletePhoto(sessionId, photoId, sessionToken, headers = {}
 }
 
 export async function sendMessage(sessionId, message, headers = {}, photoIds = []) {
+  if (photoIds.length > 1) throw new Error('Only one photo can be attached per message')
   const response = await fetch(`${API_BASE}/sessions/${sessionId}`, {
     method: 'POST',
     headers: tenantHeaders({ 'Content-Type': 'application/json', ...headers }),
-    body: JSON.stringify({ message, photo_ids: photoIds }),
+    body: JSON.stringify({ message, ...(photoIds.length ? { photo_id: photoIds[0] } : {}) }),
   })
   if (!response.ok) throw new Error(`Chat request failed: ${response.status}`)
   return response

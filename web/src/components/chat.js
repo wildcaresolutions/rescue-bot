@@ -36,9 +36,7 @@ let pendingPhotos = []
 let photoUploadsEnabled = false
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024
-const MAX_VIDEO_BYTES = 4 * 1024 * 1024
-const MAX_IMAGES = 3
-const MAX_VIDEOS = 1
+const MAX_IMAGES = 1
 
 // Test scenarios for the scenario dropdown
 const TEST_SCENARIOS = [
@@ -265,12 +263,12 @@ async function handlePhotoSelect(event) {
         showError('Only image and video files can be attached.')
         continue
       }
-      if (kind === 'image' && (file.size > MAX_IMAGE_BYTES || countPending('image') >= MAX_IMAGES)) {
-        showError('Images must be 2 MB or smaller, with up to 3 per chat.')
+      if (kind === 'video') {
+        showError('Video triage is not supported yet. Please attach a still photo.')
         continue
       }
-      if (kind === 'video' && (file.size > MAX_VIDEO_BYTES || countPending('video') >= MAX_VIDEOS)) {
-        showError('Video must be 4 MB or smaller, with up to 1 per chat.')
+      if (kind === 'image' && (file.size > MAX_IMAGE_BYTES || countPending('image') >= MAX_IMAGES)) {
+        showError('Attach one image of 2 MB or smaller per message.')
         continue
       }
 
@@ -526,8 +524,8 @@ export async function renderChat(container) {
             </select>
           </div>
           <div class="chat-input-wrapper">
-            <button type="button" class="btn-attach" id="photoAttachBtn" title="Attach photo or video" hidden>Attach</button>
-            <input type="file" id="photoInput" class="photo-input" accept="image/*,video/*" multiple hidden>
+            <button type="button" class="btn-attach" id="photoAttachBtn" title="Attach photo" hidden>Attach</button>
+            <input type="file" id="photoInput" class="photo-input" accept="image/*" hidden>
             <textarea
               class="chat-input"
               id="chatInput"

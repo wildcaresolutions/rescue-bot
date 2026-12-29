@@ -196,7 +196,8 @@ export async function runEvalScenario(
     const convo: { role: 'user' | 'assistant'; content: string }[] = []
     let botResponse = '(no response)'
     for (const turn of turns) {
-      const { systemPrompt } = await buildChatPrompt(env, tenant, turn)
+      const turnNumber = convo.filter(message => message.role === 'user').length + 1
+      const { systemPrompt } = await buildChatPrompt(env, tenant, turn, { turnNumber })
       convo.push({ role: 'user', content: turn })
       const botResult = await runGatewayChatText({
         env,

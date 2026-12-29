@@ -222,6 +222,43 @@ describe('quickAnalyzeSession — contact info detection', () => {
     expect(contactInfo.email).toBe('jane@example.org')
     expect(db.insertBinds![7]).toBe(1)
   })
+
+  it.each([
+    '(415) 555-0100',
+    '415 555 0100',
+    '+1 415-555-0100',
+    '+1 (415) 555-0100',
+    '415.555.0100',
+    '4155550100',
+  ])('extracts the common phone format %s', async (phone) => {
+    const db = await analyze([
+      { role: 'user', content: `My number is ${phone}. Please call me.` },
+      { role: 'assistant', content: 'We will follow up.' },
+    ])
+    const contactInfo = JSON.parse(db.insertBinds![8] as string)
+    expect(contactInfo.phone).toBe(phone)
+  })
+
+  it('preserves email/name casing and collects multiple caller contacts', async () => {
+    const db = await analyze([
+      { role: 'user', content: 'My name is Jane Doe. Email Jane.Doe@Example.ORG or call (415) 555-0100; alternate 415 555 0199.' },
+      { role: 'assistant', content: 'Thanks, Jane.' },
+    ])
+    const contactInfo = JSON.parse(db.insertBinds![8] as string)
+    expect(contactInfo.name).toBe('Jane Doe')
+    expect(contactInfo.email).toBe('Jane.Doe@Example.ORG')
+    expect(contactInfo.phone).toBe('(415) 555-0100, 415 555 0199')
+  })
+
+  it('captures contact details even when the assistant turn failed before replying', async () => {
+    const db = await analyze([
+      { role: 'user', content: 'Coyote sitting in street. Please call me at (415) 555-0100.' },
+    ])
+    expect(db.insertBinds).not.toBeNull()
+    const contactInfo = JSON.parse(db.insertBinds![8] as string)
+    expect(contactInfo.phone).toBe('(415) 555-0100')
+    expect(db.insertBinds![7]).toBe(1)
+  })
 })
 
 // ── Outcome detection ─────────────────────────────────────────────────────────

@@ -774,6 +774,9 @@ export default {
             `DELETE FROM messages WHERE tenant_id = ? AND timestamp < ?`,
           ).bind(t.id, Date.now() - msgDays * 86_400_000).run(),
           env.DB.prepare(
+            `DELETE FROM citizen_session_context WHERE tenant_id = ? AND updated_at < ?`,
+          ).bind(t.id, Date.now() - msgDays * 86_400_000).run(),
+          env.DB.prepare(
             `UPDATE session_analysis SET contact_info = NULL WHERE tenant_id = ? AND contact_info IS NOT NULL AND analyzed_at < datetime('now', '-' || ? || ' days')`,
           ).bind(t.id, analysisDays).run(),
           runPhotoRetention(env, t.id as string),
